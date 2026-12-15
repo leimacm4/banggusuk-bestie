@@ -58,16 +58,24 @@ def char_form(d):
 # ---------- 화면에서 부르는 기능 ----------
 def api_state(d):
     sec = B.secrets(); cfg = B.config(); chars = B.characters()
-    with B.LOCK: notes = list(B.STATE["notes"]); pend = [{"id": k, **v} for k, v in B.PENDING.items() if k not in cfg.get("user", {}).get("allowed_ids", [])]
+    me = B.owner()
+    with B.LOCK: notes = [{"id": int(k), "who": B.name_of(int(k)), "note": n} for k, v in B.STATE["notes"].items() for n in v]; people = [{"id": i, "name": B.STATE["people"].get(str(i), ""), "mine": i == me} for i in cfg.get("user", {}).get("allowed_ids", [])]; pend = [{"id": k, **v} for k, v in B.PENDING.items() if k not in cfg.get("user", {}).get("allowed_ids", [])]
     return {"version": B.VERSION(), "user": cfg.get("user", {}), "llm": {k: v for k, v in cfg.get("llm", {}).items() if k != "extra"}, "chat": cfg.get("chat", {}),
-            "has_key": bool(sec.get("LLM_API_KEY")), "notes": notes, "paused": B.STATE["paused"], "pending": pend,
+            "has_key": bool(sec.get("LLM_API_KEY")), "notes": notes, "people": people, "paused": B.STATE["paused"], "pending": pend,
             "chars": [{"id": k, **c, "has_token": bool(sec.get(f"TOKEN_{k.upper()}")), "on": k in B.BOTS, "bot": B.BOTS[k].user if k in B.BOTS else "", "group_ok": k in B.BOTS and B.BOTS[k].group_ok, "error": B.ERRORS.get(k, "")} for k, c in chars.items()]}
 def api_user(d):
     put_config({("user", "name"): text(d.get("name"), 20, "이름") or "친구", ("user", "about"): text(d.get("about"), 500, "내 소개")})
 def api_allow(d):
     i = int(num(d.get("id"), 1, 10**15, "텔레그램 번호")); ids = [x for x in B.opt("user", "allowed_ids", []) if x != i]
-    put_config({("user", "allowed_ids"): ids + ([i] if d.get("on", True) else [])})
-    with B.LOCK: B.PENDING.pop(i, None)
+    put_config({("user", "owner_id"): B.owner() or i, ("user", "allowed_ids"): ids + ([i] if d.get("on", True) else [])})
+    with B.LOCK:
+        p = B.PENDING.pop(i, None)
+        if p and d.get("on", True): B.STATE["people"][str(i)] = p["name"]
+    B.save_state()
+def api_owner(d):
+    i = int(num(d.get("id"), 1, 10**15, "텔레그램 번호"))
+    if i not in B.opt("user", "allowed_ids", []): raise Bad("먼저 허락한 사람이어야 해요.")
+    put_config({("user", "owner_id"): i})
 NET = ("https://api.openai.com/v1", "https://generativelanguage.googleapis.com/v1beta/openai", "https://openrouter.ai/api/v1", "https://api.groq.com/openai/v1")   # 열쇠가 꼭 필요한 인터넷 서버
 def url_of(d):
     u = text(d.get("base_url"), 300, "주소").rstrip("/")
@@ -123,8 +131,9 @@ def api_try(d):
     return {"reply": out or "(빈 답이 왔어요. 다시 눌러 보세요)"}
 def api_forget(d):
     with B.LOCK:
-        if d.get("all"): B.STATE["notes"] = []
-        elif d.get("note") in B.STATE["notes"]: B.STATE["notes"].remove(d["note"])
+        mem = B.STATE["notes"].get(str(d.get("id")), [])
+        if d.get("all"): B.STATE["notes"] = {}
+        elif d.get("note") in mem: mem.remove(d["note"])
     B.save_state()
 def api_pause(d): B.STATE["paused"] = bool(d.get("on")); B.save_state()
 API = {k[4:]: v for k, v in list(globals().items()) if k.startswith("api_")}

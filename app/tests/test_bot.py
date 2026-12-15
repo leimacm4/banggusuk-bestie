@@ -1,7 +1,7 @@
 """가짜 텔레그램·가짜 AI 서버로 처음부터 끝까지 시험 (인터넷·토큰 필요 없음). TEST_LLM=주소 를 주면 그 AI 로 시험."""
 import http.server, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); ME = 777
-JW, HJ, MN = ("1234567:" + "x" * 30 + t for t in ("jw", "hj", "mn")); box = {"jw": [], "hj": [], "mn": []}; box |= {JW: 1, HJ: 1, MN: 1}; sent = []; prompts = []; down = [False]; cut = [False]; strict = [0]; keys = []; uid = [100]
+JW, HJ, MN = ("1234567:" + "x" * 30 + t for t in ("jw", "hj", "mn")); box = {"jw": [], "hj": [], "mn": []}; box |= {JW: 1, HJ: 1, MN: 1}; sent = []; prompts = []; down = [False]; cut = [False]; strict = [0]; keys = []; uid = [100]; count = [3]
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def out(self, d, code=200):
@@ -16,7 +16,7 @@ class H(http.server.BaseHTTPRequestHandler):
             if strict[0] == 1 and set(b) & {"chat_template_kwargs", "max_tokens", "temperature"}: return self.out({"error": {"message": "Unsupported parameter"}}, 400)
             if strict[0] > 1: return self.out({"error": {"message": "no"}}, strict[0])
             sysm = b["messages"][0]["content"]
-            t = "- 춘천에 산다\n- 카드 1234 5678 1234 5678" if "오래 기억할 사실" in sysm else "비밀 생각</think>나래: 안녕!\n도담: 나도!" if "'나래'라는" in sysm else "반가워요."
+            t = ("- 춘천에 산다\n- 카드 1234 5678 1234 5678" if "춘천" in b["messages"][1]["content"].split("사용자가 한 말:")[1] else "없음") if "오래 기억할 사실" in sysm else "비밀 생각</think>나래: 안녕!\n도담: 나도!" if "'나래'라는" in sysm else "반가워요."
             if cut[0]: return self.out({"choices": [{"finish_reason": "length", "message": {"content": "The user is saying"}}]})
             return self.out({"choices": [{"finish_reason": "stop", "message": {"content": t}}]})
         tok = self.path.split("/")[1][3:]; tok = tok if tok in box else "";
@@ -27,11 +27,12 @@ class H(http.server.BaseHTTPRequestHandler):
             q = [u for u in box[tok] if u["update_id"] >= b["offset"]]
             if not q: time.sleep(.1)
             return self.out({"ok": True, "result": q})
+        if meth == "getChatMemberCount": return self.out({"ok": True, "result": count[0]})
         if meth == "sendMessage": sent.append((tok, b["chat_id"], b["text"]))
         self.out({"ok": True, "result": True})
 def push(text, who=("jw",), chat=None, user=ME, age=0):
     for t in who:
-        uid[0] += 1; box[t].append({"update_id": uid[0], "message": {"message_id": uid[0], "date": int(time.time()) - age, "text": text, "from": {"id": user}, "chat": chat or {"id": user, "type": "private"}}})
+        uid[0] += 1; box[t].append({"update_id": uid[0], "message": {"message_id": uid[0], "date": int(time.time()) - age, "text": text, "from": {"id": user, "first_name": f"사람{user}"}, "chat": chat or {"id": user, "type": "private"}}})
 def wait(n, sec=8):
     end = time.time() + sec
     while len(sent) < n and time.time() < end: time.sleep(.05)
@@ -98,9 +99,28 @@ try:
         api("llm", {**L, "base_url": U.replace("127.0.0.1", "localhost") + "/v1"}); push("안녕"); wait(1); check("서버를 바꾸면 예전 키는 안 보냄", keys[-1] is None and not api("state")[1]["has_key"], keys[-1]); api("llm", L)
         api("llm", {**L, "key": "sk-test"}); before = api("state")[1]; c1 = api("llm", {**L, "base_url": "http://127.0.0.1:9/v1", "key": "키 한글"})[0]; c2 = api("llm", {**L, "base_url": "http://127.0.0.1:9/v1", "max_tokens": 5})[0]; after = api("state")[1]
         check("잘못된 입력이면 설정·키를 하나도 안 바꿈", c1 == c2 == 400 and after["llm"] == before["llm"] and after["has_key"] == before["has_key"] == True, (c1, c2, before["llm"], after["llm"]))
+        # --- 여럿이 쓸 때 ---
+        def sys_of(q): return [b["messages"][0]["content"] for b in prompts if "캐릭터다" in b["messages"][0]["content"]][-1] if q else ""
+        def say(*a, n=1, **k): prompts.clear(); push(*a, **k); r = wait(n, 10); return r, sys_of(prompts)
+        api("user", {"name": "주인", "about": "비밀소개"}); api("forget", {"all": True}); push("/start", user=5); wait(1); api("allow", {"id": 5})
+        for _ in range(4): push("나 춘천 살아"); wait(1)
+        st = api("state")[1]; check("기억은 말한 사람 것으로만", [(x["id"], x["who"]) for x in st["notes"]] == [(777, "주인")] and [(x["id"], x["mine"]) for x in st["people"]] == [(777, True), (5, False)], (st["notes"], st["people"]))
+        r, s = say("안녕", user=5); check("다른 사람 방엔 내 기억·소개·이름이 안 들어감", r and "춘천" not in s and "비밀소개" not in s and "주인" not in s and "사람5" in s, s)
+        r, s = say("안녕"); check("내 방엔 내 기억·소개가 들어감", r and "춘천" in s and "비밀소개" in s, s)
+        push("/memory", user=5); r = wait(1); check("/memory 는 자기 것만", r and "없어요" in r[0][2], r); push("/forget all", user=5); wait(1); check("남의 기억은 못 지움", len(api("state")[1]["notes"]) == 1)
+        r, s = say("나래야 안녕", ("jw", "hj"), G); check("나만 있는 단톡엔 내 기억이 들어감", r and "춘천" in s, s)
+        count[0] = 4; r, s = say("나래야 안녕", ("jw", "hj"), G); check("다른 사람이 있는 단톡엔 개인 기억·소개를 안 넣음", r and "춘천" not in s and "비밀소개" not in s, s)
+        push("/memory", chat=G); r = wait(1); check("다른 사람이 있는 단톡에선 /memory 를 안 보여 줌", r and "1:1" in r[0][2] and "춘천" not in r[0][2], r)
+        for _ in range(2): push("나래야 나도 춘천", chat=G, user=5); wait(1)
+        check("단톡에서 한 말도 말한 사람 것으로", {x["id"] for x in api("state")[1]["notes"]} == {777, 5}, api("state")[1]["notes"]); count[0] = 3
+        check("나를 바꿀 수 있음, 허락 안 한 번호는 안 됨", api("owner", {"id": 5})[0] == 200 and [x["id"] for x in api("state")[1]["people"] if x["mine"]] == [5] and api("owner", {"id": 99})[0] == 400); api("owner", {"id": 777})
+        api("allow", {"id": 777, "on": False}); check("나를 뺐다고 남이 내가 되지 않음", not any(x["mine"] for x in api("state")[1]["people"])); api("allow", {"id": 777}); api("allow", {"id": 5, "on": False})
         api("user", {"name": "영희", "about": 'a"b\\c'}); u = api("state")[1]["user"]; check("내 소개 저장", u["name"] == "영희" and u["about"] == 'a"b\\c' and u["allowed_ids"] == [777], u)
         p2 = subprocess.run([sys.executable, f"{ROOT}/bot.py"], env={**os.environ, "BOT_HOME": home, "TELEGRAM_API": U, "PYTHONUTF8": "1", "NO_BROWSER": "1", "SETTINGS_PORT": str(PORT)}, capture_output=True, text=True, encoding="utf-8", timeout=20); check("두 번 켜도 하나만 돎", "이미 켜져 있어요" in p2.stdout, p2.stdout + p2.stderr)
-        p.terminate(); p.wait(); box["jw"].clear(); p = start(); push("/status"); r = wait(1); check("다시 켜도 됨", r and "캐릭터: " in r[0][2], r)
+        p.terminate(); p.wait(); box["jw"].clear(); box["hj"].clear(); sf = f"{home}/state.json"; d = json.load(open(sf, encoding="utf-8")); d["notes"] = ["예전 기억"]; del d["people"]
+        for x in d["rooms"].values(): del x["since"]; x["since_note"] = 3; [m.pop("uid", None) for m in x["log"]]
+        json.dump(d, open(sf, "w", encoding="utf-8")); p = start(); push("/memory"); r = wait(1); check("예전 버전의 기억은 주인 것으로 이어짐", r and "예전 기억" in r[0][2], r)
+        push("/status"); r = wait(1); check("다시 켜도 됨", r and "캐릭터: " in r[0][2], r)
         prompts.clear(); push("이어서"); wait(1); check("다시 켜도 대화가 이어짐", prompts and "나 춘천 살아" in json.dumps(prompts[0], ensure_ascii=False))
         log.flush(); check("화면 기록에 토큰 없음", "xxxxx" not in open(f"{home}/log", encoding="utf-8").read())
 finally:
