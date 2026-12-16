@@ -1,5 +1,5 @@
 """설정 화면: 내 컴퓨터의 브라우저에서만 열리는 작은 웹페이지. bot.py 가 켜질 때 같이 켜져요."""
-import http.server, json, os, re, secrets as rnd, threading, time, tomllib, urllib.request, webbrowser
+import base64, binascii, http.server, json, os, re, secrets as rnd, threading, time, tomllib, urllib.request, webbrowser
 
 HERE = os.path.dirname(os.path.abspath(__file__)); KEY = rnd.token_urlsafe(24); PORT = 0; LOCK = threading.RLock()
 B = None   # bot.py 모듈 (켜질 때 넣어 줌)
@@ -135,13 +135,23 @@ def api_talk_log(d): return {"log": B.web_log(char_id(d.get("id")))}
 def api_talk_reset(d): B.web_reset(char_id(d.get("id")))
 def api_talk(d):
     """화면 대화창에서 한 말에 답함."""
-    cid = char_id(d.get("id")); said = text(d.get("say"), 2000)
-    if not said: raise Bad("할 말을 적어 주세요.")
+    cid = char_id(d.get("id")); said = text(d.get("say"), 2000); pic = b""
+    if d.get("photo"):
+        try: pic = base64.b64decode(str(d["photo"]).removeprefix("data:image/jpeg;base64,"), validate=True)
+        except (binascii.Error, ValueError): pass
+        if not pic.startswith(b"\xff\xd8\xff"): raise Bad("사진을 읽지 못했어요. 다른 사진으로 해 보세요.")
+    if not said and not pic: raise Bad("할 말을 적거나 사진을 골라 주세요.")
     if B.STATE["paused"]: raise Bad("쉬는 중이에요. 위의 '다시 시작'을 눌러 주세요.")
-    try: B.web_talk(cid, said)
-    except RuntimeError as e: raise Bad(str(e)) from None
+    blind = "지금 고른 AI 모델은 사진을 못 보는 것 같아요. 사진을 볼 수 있는 모델로 바꾸거나 '새로 시작'을 눌러 주세요."
+    try: B.web_talk(cid, said, pic)
+    except RuntimeError as e: raise Bad(blind if pic and "찾지 못했어요" in str(e) else str(e)) from None
+    except urllib.error.HTTPError as e: B.log(f"화면 대화 실패: 오류 {e.code}"); raise Bad(blind if any(m["photo"] for m in B.web_log(cid)[-10:]) or pic else f"AI 서버가 거절했어요 (오류 {e.code}).") from None
     except Exception as e: B.log(f"화면 대화 실패: {type(e).__name__}"); raise Bad("AI 모델이 답하지 않았어요. 'AI 모델 연결'에서 연결을 확인해 주세요.") from None
     return api_talk_log(d)
+def api_photo(d):
+    n = str(d.get("name") or "")
+    if not re.fullmatch(r"[0-9a-f]{16}\.jpg", n): raise Bad("사진을 찾지 못했어요.")
+    return {"photo": B.photo(n)}
 def api_forget(d):
     with B.LOCK:
         mem = B.STATE["notes"].get(str(d.get("id")), [])
@@ -158,7 +168,7 @@ class Page(http.server.BaseHTTPRequestHandler):
         b = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode(); nonce = getattr(self, "nonce", "")
         self.send_response(code)
         for k, v in (("Content-Type", kind + "; charset=utf-8"), ("Content-Length", str(len(b))), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
-                     ("Content-Security-Policy", f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")): self.send_header(k, v)
+                     ("Content-Security-Policy", f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")): self.send_header(k, v)
         self.end_headers(); self.wfile.write(b)
     def mine(self): return self.headers.get("Host", "") in (f"127.0.0.1:{PORT}", f"localhost:{PORT}")    # 다른 사이트가 몰래 부르는 것 막기
     def do_GET(self):
@@ -171,7 +181,7 @@ class Page(http.server.BaseHTTPRequestHandler):
         try: n = int(self.headers.get("Content-Length") or 0)
         except ValueError: n = -1
         if not self.mine() or not rnd.compare_digest(self.headers.get("X-Key", "").encode(), KEY.encode()): return self.out(403, {"error": "봇이 다시 켜졌어요. 화면을 새로 고쳐 주세요."})
-        if not 0 <= n <= 200_000: return self.out(413, {"error": "내용이 너무 커요."})
+        if not 0 <= n <= (3_000_000 if self.path == "/api/talk" else 200_000): return self.out(413, {"error": "내용이 너무 커요."})
         f = API.get(self.path.removeprefix("/api/")); raw = self.rfile.read(n)
         if not f: return self.out(404, {"error": "없는 기능이에요."})
         try:

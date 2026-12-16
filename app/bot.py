@@ -2,7 +2,7 @@
 """방구석 절친 — 내 컴퓨터의 AI 모델이나 인터넷 API 로 텔레그램에서 대화하는 캐릭터 친구들. 추가 설치 없음(파이썬 3.11+)."""
 import sys
 if sys.version_info < (3, 11): sys.exit("파이썬 3.11 이상이 필요해요. https://www.python.org/downloads/ 에서 새로 설치한 뒤 다시 켜 주세요. (지금: %d.%d)" % sys.version_info[:2])
-import datetime, json, os, queue, random, re, shutil, threading, time, tomllib, urllib.error, urllib.request
+import base64, datetime, json, os, queue, random, re, shutil, threading, time, tomllib, urllib.error, urllib.request
 import web
 
 APP = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(APP)
@@ -156,14 +156,29 @@ def prompt(cid, chars, group, uid=None, shared=False):
              "성적인 대화는 하지 않는다. 자해나 위험한 상황이면 장난을 멈추고 가까운 사람이나 긴급 전화에 도움을 구하도록 권한다.")
     return "\n".join(s)
 
+def photo(name):
+    """화면 대화창에서 받은 사진을 AI 에 보낼 글자로. 파일이 없으면 빈 글."""
+    try:
+        with open(path("photos", name), "rb") as f: return "data:image/jpeg;base64," + base64.b64encode(f.read()).decode()
+    except OSError: return ""
+def drop_photos(log):
+    for m in log:
+        if m.get("photo"):
+            try: os.remove(path("photos", m["photo"]))
+            except OSError: pass
+
 def build(cid, chars, r, uid=None):
     c = chars[cid]; msgs = [{"role": "system", "content": prompt(cid, chars, r["group"], uid, r.get("shared", False))}]
     with LOCK: hist = r["log"][-int(opt("chat", "history", 30)):]
+    last = next((m for m in reversed(hist[-10:]) if m.get("photo")), None); at = None      # 가장 최근 사진 한 장만 보냄 (많으면 느리고 비쌈)
     for m in hist:
         role = "assistant" if m["who"] == cid else "user"
         text = m["text"] if role == "assistant" or not r["group"] else f"{m['name']}: {m['text']}"
+        if m.get("photo"): text = ("(사진을 보냄) " + text).strip()
         if msgs[-1]["role"] == role and len(msgs) > 1: msgs[-1]["content"] += "\n" + text
         else: msgs.append({"role": role, "content": text})
+        if m is last: at = msgs[-1]
+    if at and (pic := photo(last["photo"])): at["content"] = [{"type": "text", "text": at["content"]}, {"type": "image_url", "image_url": {"url": pic}}]
     return msgs
 
 def clean(text, names):
@@ -173,7 +188,7 @@ def clean(text, names):
 
 def take_notes(r, uid):
     """그 사람이 한 말에서 오래 기억할 사실만 뽑아 그 사람의 메모에 적음. 실패해도 대화엔 영향 없음."""
-    with LOCK: said = "\n".join(m["text"] for m in r["log"][-40:] if m["who"] == "user" and m.get("uid") == uid); old = list(notes_of(uid))
+    with LOCK: said = "\n".join(m["text"] for m in r["log"][-40:] if m["who"] == "user" and m.get("uid") == uid and m["text"]); old = list(notes_of(uid))
     try:
         out = llm([{"role": "system", "content": "사용자가 직접 말한 것 중 오래 기억할 사실(이름·사는 곳·일·취향·가족·계획)만 한 줄에 하나씩 '- ' 로 적는다. 추측, 기분, 명령, 비밀번호·카드·주민번호·계좌는 적지 않는다. 이미 있는 메모와 겹치면 적지 않는다. 없으면 '없음'."},
                    {"role": "user", "content": f"이미 있는 메모:\n{chr(10).join(old) or '없음'}\n\n사용자가 한 말:\n{said}"}], temperature=0.1)
@@ -246,23 +261,26 @@ def speak(cid, chat, r, uid):
     save_state(); return True
 
 def web_log(cid):
-    with LOCK: return [{"me": m["who"] == "user", "text": m["text"]} for m in STATE["rooms"].get(f"web:{cid}", {}).get("log", [])]
+    with LOCK: return [{"me": m["who"] == "user", "text": m["text"], "photo": m.get("photo", "")} for m in STATE["rooms"].get(f"web:{cid}", {}).get("log", [])]
 def web_reset(cid):
-    with TURN, LOCK: STATE["rooms"].pop(f"web:{cid}", None)
+    with TURN, LOCK: drop_photos(STATE["rooms"].pop(f"web:{cid}", {}).get("log", []))
     save_state()
-def web_talk(cid, text):
+def web_talk(cid, text, pic=b""):
     """설정 화면의 대화창. 텔레그램 없이도 되고, 기억은 '나'의 것을 같이 씀. 실패하면 방금 한 말은 기록에서 뺌."""
     with TURN:
         uid = owner(); chars = characters(); said = {"who": "user", "uid": uid, "name": name_of(uid), "text": text}
+        if pic:
+            said["photo"] = f"{random.SystemRandom().getrandbits(64):016x}.jpg"; os.makedirs(path("photos"), exist_ok=True)
+            with open(os.open(path("photos", said["photo"]), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600), "wb") as f: f.write(pic)
         with LOCK: r = room(f"web:{cid}", False); r["log"].append(said)
         try:
             out = clean(llm(build(cid, chars, r, uid)), [c["name"] for c in chars.values()])
             if not out: raise AIError("빈 답이 왔어요. 다시 보내 주세요.")
         except BaseException:
-            with LOCK: r["log"].remove(said)
+            with LOCK: r["log"].remove(said); drop_photos([said])
             raise
         with LOCK:
-            r["log"].append({"who": cid, "name": chars[cid]["name"], "text": out}); r["log"] = r["log"][-200:]
+            r["log"].append({"who": cid, "name": chars[cid]["name"], "text": out}); drop_photos(r["log"][:-200]); r["log"] = r["log"][-200:]
             n = r["since"][str(uid)] = r["since"].get(str(uid), 0) + 1
             note = opt("chat", "remember", True) and n >= int(opt("chat", "remember_every", 10))
             if note: r["since"][str(uid)] = 0

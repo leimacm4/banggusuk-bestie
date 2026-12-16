@@ -18,6 +18,7 @@ dialog{width:min(620px,calc(100vw - 24px));max-height:90vh;overflow:auto;border:
 #talk{height:min(760px,92dvh);max-height:none;padding:0;overflow:hidden}#talk[open]{display:flex;flex-direction:column}#talk header{display:flex;gap:8px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
 #log{flex:1;min-height:0;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:8px;background:var(--bg)}#log p{margin:0;max-width:82%;padding:9px 14px;border-radius:16px;white-space:pre-wrap}#log .ai{align-self:flex-start;background:var(--card);border:1px solid var(--line);border-bottom-left-radius:5px}#log .me{align-self:flex-end;background:var(--main);color:var(--on);border-bottom-right-radius:5px}#log .hint{margin:auto;text-align:center;color:var(--sub);font-size:14px}
 #talk footer{display:flex;gap:8px;align-items:flex-end;padding:12px 16px;border-top:1px solid var(--line)}#msg{flex:1;min-width:0;margin:0;min-height:46px;height:46px;max-height:140px;resize:none}#talkerr{margin:0;padding:8px 16px 0}
+#log img{display:block;width:220px;max-width:100%;min-height:60px;border-radius:10px}#log img+span{display:block;margin-top:7px}#shot{display:flex;gap:10px;align-items:center;padding:10px 16px 0}#shot img{width:64px;height:64px;object-fit:cover;border-radius:9px;flex:none}
 </style></head><body><main>
 <div class="row"><div class="grow"><h1>방구석 절친</h1><p class="sub" id="status" role="status">불러오는 중…</p></div><button id="pause" hidden></button></div>
 
@@ -50,7 +51,8 @@ dialog{width:min(620px,calc(100vw - 24px));max-height:90vh;overflow:auto;border:
 
 <dialog id="talk" aria-labelledby="talkname"><header><h2 class="grow" id="talkname"></h2><button id="newtalk">새로 시작</button><button data-close>닫기</button></header>
 <div id="log" role="log" aria-live="polite" tabindex="0" aria-label="대화 내용"></div><p class="sub bad" id="talkerr" role="alert" hidden></p>
-<footer><textarea id="msg" rows="1" maxlength="2000" placeholder="메시지를 적어 주세요" aria-label="메시지"></textarea><button class="main" id="send">보내기</button></footer></dialog>
+<div id="shot" hidden><img id="shotimg" alt="보낼 사진"><span class="sub grow" id="shotnote"></span><button class="chip" id="noshot">빼기</button></div>
+<footer><input type="file" id="file" accept="image/*" hidden><button id="pick">사진</button><textarea id="msg" rows="1" maxlength="2000" placeholder="메시지 쓰기" aria-label="메시지"></textarea><button class="main" id="send">보내기</button></footer></dialog>
 
 <dialog id="tok" aria-labelledby="ttitle"><h2 id="ttitle"></h2><ol><li>텔레그램에서 <a href="https://t.me/BotFather" target="_blank" rel="noreferrer">@BotFather</a> 를 열어요 (파란 인증 표시 확인)</li><li><code>/newbot</code> 을 보내요</li><li>봇 이름을 보내요. 예: 나래</li><li>봇 아이디를 보내요. 영어로 쓰고 <code>bot</code> 으로 끝나야 해요</li><li>받은 긴 글자(토큰)를 아래에 붙여 넣어요</li></ol>
 <label>토큰<input id="token" type="password" autocomplete="off" spellcheck="false"></label><p class="sub">토큰은 봇의 비밀번호예요. 이 컴퓨터의 data 폴더에만 저장하고, 텔레그램에 접속할 때만 써요.</p>
@@ -102,19 +104,25 @@ $("try").onclick=async e=>{const b=e.target,r=$("reply");b.disabled=true;r.hidde
 $("savechar").onclick=e=>run(e.target,async()=>{await api("char",form());$("edit").close()},"저장했어요. 다음 답부터 바로 바뀌어요");
 $("delchar").onclick=e=>{if(confirm(cur.name+" 캐릭터를 삭제할까요? 텔레그램 연결도 끊어져요."))run(e.target,async()=>{await api("char_delete",{id:cur.id});$("edit").close()},"삭제했어요")};
 let who=null,busy={};
-function bubbles(log,extra=[]){const L=$("log");L.replaceChildren(...log.map(m=>el("p",{className:m.me?"me":"ai",textContent:m.text})),...extra);if(!L.children.length)L.append(el("p",{className:"hint",textContent:"먼저 말을 걸어 보세요. 대화는 이 컴퓨터의 data 폴더에 저장돼요."+(home(S.llm.base_url)?"":" 답을 만들 때는 연결한 인터넷 AI 회사로 전송돼요.")}));L.scrollTop=L.scrollHeight}
+const SEENP={};let pic="";
+function bubble(m){const p=el("p",{className:m.me?"me":"ai"});if(m.src||m.photo){const i=el("img",{alt:"보낸 사진"}),put=s=>{const L=$("log"),end=L.scrollHeight-L.scrollTop-L.clientHeight<40;i.onload=()=>{if(end)L.scrollTop=L.scrollHeight};if(s)i.src=s;else i.alt="사진이 지워졌어요"};if(m.src||SEENP[m.photo])put(m.src||SEENP[m.photo]);else api("photo",{name:m.photo}).then(r=>put(SEENP[m.photo]=r.photo)).catch(()=>put(""));p.append(i);if(m.text)p.append(el("span",{textContent:m.text}))}else p.textContent=m.text;return p}
+function setPic(s){pic=s;$("shot").hidden=!s;if(s)$("shotimg").src=s;else $("shotimg").removeAttribute("src");$("shotnote").textContent=home(S.llm.base_url)?"이 사진을 보내요":"이 사진은 연결한 인터넷 AI 회사로 전송돼요"}
+async function readPic(f){if(!f)return;const id=who;oops("");try{if(f.size>4e7)throw 0;const b=await createImageBitmap(f),k=Math.min(1,1280/Math.max(b.width,b.height)),c=el("canvas",{width:Math.max(1,Math.round(b.width*k)),height:Math.max(1,Math.round(b.height*k))}),x=c.getContext("2d");x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);x.drawImage(b,0,0,c.width,c.height);b.close();let s="";for(const v of[.85,.6,.4]){s=c.toDataURL("image/jpeg",v);if(s.length<2.5e6)break}if(same(id)){setPic(s);$("msg").focus()}}catch{if(same(id))oops("이 사진은 열 수 없어요. JPG 나 PNG 사진으로 해 보세요.")}}
+function bubbles(log,extra=[]){const L=$("log");L.replaceChildren(...log.map(bubble),...extra);if(!L.children.length)L.append(el("p",{className:"hint",textContent:"먼저 말을 걸어 보세요. 대화는 이 컴퓨터의 data 폴더에 저장돼요."+(home(S.llm.base_url)?"":" 답을 만들 때는 연결한 인터넷 AI 회사로 전송돼요.")}));L.scrollTop=L.scrollHeight}
 const same=c=>who===c&&$("talk").open;
-function wait4(on){$("send").disabled=$("newtalk").disabled=on}
+function wait4(on){$("send").disabled=$("pick").disabled=$("newtalk").disabled=on}
 function fit(){const m=$("msg");m.style.height="46px";m.style.height=Math.min(m.scrollHeight+2,140)+"px"}
 function oops(t){$("talkerr").textContent=t;$("talkerr").hidden=!t}
-async function openTalk(c){if(!S.llm.model)return toast("먼저 1번에서 AI 모델을 고르고 저장해 주세요.");const id=who=c.id;$("talkname").textContent=c.name;$("msg").value="";fit();oops("");bubbles([]);wait4(!!busy[id]);$("talk").showModal();$("msg").focus();
+async function openTalk(c){if(!S.llm.model)return toast("먼저 1번에서 AI 모델을 고르고 저장해 주세요.");const id=who=c.id;$("talkname").textContent=c.name;$("msg").value="";fit();setPic("");oops("");bubbles([]);wait4(!!busy[id]);$("talk").showModal();$("msg").focus();
  try{const r=await api("talk_log",{id});if(same(id)&&!$("log").querySelector(".me"))bubbles(r.log,busy[id]?[el("p",{className:"ai sub",textContent:"쓰는 중…"})]:[])}catch(e){if(same(id))oops(e.message)}}
-async function send(){const id=who,say=$("msg").value.trim();if(!say||busy[id])return;busy[id]=1;wait4(true);oops("");$("msg").value="";fit();$("log").querySelector(".hint")?.remove();const mine=el("p",{className:"me",textContent:say}),dots=el("p",{className:"ai sub",textContent:"쓰는 중…"});$("log").append(mine,dots);$("log").scrollTop=$("log").scrollHeight;
- try{const r=await api("talk",{id,say});if(same(id))bubbles(r.log)}
- catch(e){if(same(id)){mine.remove();dots.remove();oops(e.message);if(!$("msg").value){$("msg").value=say;fit()}}else toast(e.message)}
+async function send(){const id=who,say=$("msg").value.trim(),shot=pic;if(!say&&!shot||busy[id])return;busy[id]=1;wait4(true);oops("");$("msg").value="";fit();setPic("");$("log").querySelector(".hint")?.remove();const mine=bubble({me:true,text:say,src:shot}),dots=el("p",{className:"ai sub",textContent:"쓰는 중…"});$("log").append(mine,dots);$("log").scrollTop=$("log").scrollHeight;
+ try{const r=await api("talk",{id,say,photo:shot});if(same(id))bubbles(r.log)}
+ catch(e){if(same(id)){mine.remove();dots.remove();oops(e.message);if(!$("msg").value){$("msg").value=say;fit()}if(shot&&!pic)setPic(shot)}else toast(e.message)}
  delete busy[id];if(same(id)){wait4(false);$("msg").focus()}}
-$("send").onclick=send;$("msg").oninput=fit;$("msg").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();send()}};
-$("newtalk").onclick=async()=>{if(!confirm("이 대화를 지우고 새로 시작할까요? 나에 대한 기억은 그대로예요."))return;const id=who;try{await api("talk_reset",{id});if(same(id)){bubbles([]);oops("")}}catch(e){oops(e.message)}};
+$("send").onclick=send;$("pick").onclick=()=>$("file").click();$("noshot").onclick=()=>setPic("");$("file").onchange=e=>{readPic(e.target.files[0]);e.target.value=""};
+$("talk").onpaste=e=>{const f=[...e.clipboardData.files].find(f=>f.type.startsWith("image/"));if(f&&!busy[who]){e.preventDefault();readPic(f)}};$("talk").ondragover=e=>e.preventDefault();$("talk").ondrop=e=>{e.preventDefault();if(!busy[who])readPic([...e.dataTransfer.files].find(f=>f.type.startsWith("image/")))};
+$("msg").oninput=fit;$("msg").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();send()}};
+$("newtalk").onclick=async()=>{if(!confirm("이 대화와 보낸 사진을 지우고 새로 시작할까요? 나에 대한 기억은 그대로예요."))return;const id=who;try{await api("talk_reset",{id});if(same(id)){bubbles([]);oops("")}}catch(e){oops(e.message)}};
 function openTok(c){cur=c;$("ttitle").textContent=c.name+" 텔레그램 연결";$("token").value="";$("deltok").hidden=!c.has_token;$("tok").showModal()}
 $("savetok").onclick=e=>run(e.target,async()=>{if(!$("token").value.trim())throw Error("토큰을 붙여 넣어 주세요.");await api("token",{id:cur.id,token:$("token").value});$("token").value="";$("tok").close()},"연결했어요! 이제 봇에게 /start 를 보내 보세요");
 $("deltok").onclick=e=>{if(confirm("연결을 끊을까요? 다시 쓰려면 토큰을 새로 넣어야 해요."))run(e.target,async()=>{await api("token",{id:cur.id,token:""});$("tok").close()},"연결을 끊었어요")};

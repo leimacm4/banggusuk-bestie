@@ -1,7 +1,7 @@
 """가짜 텔레그램·가짜 AI 서버로 처음부터 끝까지 시험 (인터넷·토큰 필요 없음). TEST_LLM=주소 를 주면 그 AI 로 시험."""
-import http.server, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import base64, http.server, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); ME = 777
-JW, HJ, MN = ("1234567:" + "x" * 30 + t for t in ("jw", "hj", "mn")); box = {"jw": [], "hj": [], "mn": []}; box |= {JW: 1, HJ: 1, MN: 1}; sent = []; prompts = []; down = [False]; cut = [False]; strict = [0]; keys = []; uid = [100]; count = [3]
+JW, HJ, MN = ("1234567:" + "x" * 30 + t for t in ("jw", "hj", "mn")); box = {"jw": [], "hj": [], "mn": []}; box |= {JW: 1, HJ: 1, MN: 1}; sent = []; prompts = []; down = [False]; cut = [False]; blind = [False]; strict = [0]; keys = []; uid = [100]; count = [3]
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def out(self, d, code=200):
@@ -17,6 +17,7 @@ class H(http.server.BaseHTTPRequestHandler):
             if strict[0] > 1: return self.out({"error": {"message": "no"}}, strict[0])
             sysm = b["messages"][0]["content"]
             t = ("- 춘천에 산다\n- 카드 1234 5678 1234 5678" if "춘천" in b["messages"][1]["content"].split("사용자가 한 말:")[1] else "없음") if "오래 기억할 사실" in sysm else "비밀 생각</think>나래: 안녕!\n도담: 나도!" if "'나래'라는" in sysm else "반가워요."
+            if blind[0] and "image_url" in json.dumps(b): return self.out({"error": {"message": "image input not supported"}}, 400)
             if cut[0]: return self.out({"choices": [{"finish_reason": "length", "message": {"content": "The user is saying"}}]})
             return self.out({"choices": [{"finish_reason": "stop", "message": {"content": t}}]})
         tok = self.path.split("/")[1][3:]; tok = tok if tok in box else "";
@@ -105,6 +106,13 @@ try:
         down[0] = True; c, r = api("talk", {"id": "dodam", "say": "실패할 말"}); down[0] = False; check("화면 대화 실패하면 안내하고 기록에 안 남김", c == 400 and "실패할 말" not in json.dumps(api("talk_log", {"id": "dodam"})[1], ensure_ascii=False), (c, r))
         check("화면 대화: 빈 말·없는 캐릭터·열쇠 없음은 거절", api("talk", {"id": "dodam", "say": " "})[0] == api("talk", {"id": "../x", "say": "a"})[0] == 400 and api("talk", {"id": "dodam", "say": "a"}, k="x")[0] == 403)
         check("캐릭터마다 화면 대화가 따로", api("talk_log", {"id": "narae"})[1]["log"] == []); api("talk_reset", {"id": "dodam"}); check("새로 시작하면 화면 대화가 비워짐", api("talk_log", {"id": "dodam"})[1]["log"] == [])
+        J = b"\xff\xd8\xff" + b"0" * 300_000; P = "data:image/jpeg;base64," + base64.b64encode(J).decode(); files = lambda: os.listdir(f"{home}/photos") if os.path.isdir(f"{home}/photos") else []
+        imgs = lambda b: json.dumps(b).count("image_url\": {"); prompts.clear(); c, r = api("talk", {"id": "dodam", "photo": P}); pn = c == 200 and r["log"][0]["photo"]; check("사진만 보내도 AI 에 전달되고 답함", pn and imgs(prompts[0]) == 1 and len(files()) == 1, (c, str(r)[:200]))
+        check("보낸 사진을 다시 보여 줌, 이상한 이름은 거절", api("photo", {"name": pn})[1]["photo"] == P and api("photo", {"name": "../config.env"})[0] == 400)
+        prompts.clear(); api("talk", {"id": "dodam", "say": "이건?", "photo": P}); check("사진이 여러 장이면 최근 것만 보냄", imgs(prompts[0]) == 1 and len(files()) == 2)
+        check("사진이 아닌 파일은 거절", api("talk", {"id": "dodam", "photo": base64.b64encode(b"<html>").decode()})[0] == 400 and api("talk", {"id": "dodam", "photo": "!!"})[0] == 400)
+        blind[0] = True; c, r = api("talk", {"id": "dodam", "say": "봐봐", "photo": P}); blind[0] = False; check("사진을 못 보는 모델이면 안내하고 사진을 안 남김", c == 400 and "사진을 못 보는" in r["error"] and len(files()) == 2, (c, r))
+        api("talk_reset", {"id": "dodam"}); check("새로 시작하면 사진 파일도 지워짐", files() == [])
         # --- 여럿이 쓸 때 ---
         def sys_of(q): return [b["messages"][0]["content"] for b in prompts if "캐릭터다" in b["messages"][0]["content"]][-1] if q else ""
         def say(*a, n=1, **k): prompts.clear(); push(*a, **k); r = wait(n, 10); return r, sys_of(prompts)
