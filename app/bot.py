@@ -156,8 +156,13 @@ def prompt(cid, chars, group, uid=None, shared=False):
              "성적인 대화는 하지 않는다. 자해나 위험한 상황이면 장난을 멈추고 가까운 사람이나 긴급 전화에 도움을 구하도록 권한다.")
     return "\n".join(s)
 
+BLIND = "지금 고른 AI 모델은 사진을 못 보는 것 같아요. 설정 화면에서 사진을 볼 수 있는 모델로 바꿔 주세요."
+def save_photo(pic):
+    name = f"{random.SystemRandom().getrandbits(64):016x}.jpg"; os.makedirs(path("photos"), exist_ok=True)
+    with open(os.open(path("photos", name), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600), "wb") as f: f.write(pic)
+    return name
 def photo(name):
-    """화면 대화창에서 받은 사진을 AI 에 보낼 글자로. 파일이 없으면 빈 글."""
+    """받은 사진을 AI 에 보낼 글자로. 파일이 없으면 빈 글."""
     try:
         with open(path("photos", name), "rb") as f: return "data:image/jpeg;base64," + base64.b64encode(f.read()).decode()
     except OSError: return ""
@@ -173,8 +178,8 @@ def build(cid, chars, r, uid=None):
     last = next((m for m in reversed(hist[-10:]) if m.get("photo")), None); at = None      # 가장 최근 사진 한 장만 보냄 (많으면 느리고 비쌈)
     for m in hist:
         role = "assistant" if m["who"] == cid else "user"
-        text = m["text"] if role == "assistant" or not r["group"] else f"{m['name']}: {m['text']}"
-        if m.get("photo"): text = ("(사진을 보냄) " + text).strip()
+        text = ("(사진을 보냄) " + m["text"]).strip() if m.get("photo") else m["text"]
+        if role == "user" and r["group"]: text = f"{m['name']}: {text}"
         if msgs[-1]["role"] == role and len(msgs) > 1: msgs[-1]["content"] += "\n" + text
         else: msgs.append({"role": role, "content": text})
         if m is last: at = msgs[-1]
@@ -203,7 +208,7 @@ def take_notes(r, uid):
 
 # ---------- 텔레그램 ----------
 class Bot:
-    def __init__(self, cid, token): self.cid, self.token, self.offset, self.user, self.group_ok, self.alive, self.inbox = cid, token, 0, "", False, True, queue.Queue()
+    def __init__(self, cid, token): self.cid, self.token, self.offset, self.user, self.group_ok, self.alive, self.inbox, self.album = cid, token, 0, "", False, True, queue.Queue(), None
     def call(self, method, timeout=30, **kw):
         try: return post(f"{TG}/bot{self.token}/{method}", kw, timeout=timeout)["result"]
         except urllib.error.HTTPError as e:
@@ -213,6 +218,15 @@ class Bot:
     def updates(self):
         # 'timeout' 은 텔레그램 쪽 대기 시간이라 call() 의 연결 제한 시간과 따로 넣음
         return self.call("getUpdates?timeout=50", timeout=70, offset=self.offset, allowed_updates=["message"])
+    def picture(self, sizes):
+        """받은 사진 중 알맞은 크기를 내려받음. 주소에 토큰이 있어서 원래 오류는 안 보임."""
+        fit = [s for s in sizes if max(s.get("width", 0), s.get("height", 0)) <= 1280] or sizes[:1]
+        f = self.call("getFile", file_id=max(fit, key=lambda s: s.get("width", 0) * s.get("height", 0))["file_id"])
+        try:
+            with urllib.request.urlopen(f"{TG}/file/bot{self.token}/{f['file_path']}", timeout=30) as r: pic = r.read(5_000_001)
+        except Exception as e: raise RuntimeError(f"사진 받기 실패 ({type(e).__name__})") from None
+        if len(pic) > 5_000_000 or not pic.startswith(b"\xff\xd8\xff"): raise RuntimeError("사진 받기 실패 (모르는 형식)")
+        return pic
     def say(self, chat, text):
         for i in range(0, len(text), 4000): self.call("sendMessage", chat_id=chat, text=text[i:i + 4000])
 
@@ -234,7 +248,7 @@ def command(bot, chat, text, r, uid):
             if arg == "all": mem.clear(); out = "기억을 모두 지웠어요."
             elif arg.isdigit() and 1 <= int(arg) <= len(mem): out = "지웠어요: " + mem.pop(int(arg) - 1)
             else: out = "지울 번호를 적어 주세요. 예: /forget 2 (번호는 /memory 에서)"
-        elif cmd == "/reset": r["log"] = []; r["since"] = {}; out = "이 방의 대화를 새로 시작해요. 기억 메모는 그대로예요."
+        elif cmd == "/reset": drop_photos(r["log"]); r["log"] = []; r["since"] = {}; out = "이 방의 대화를 새로 시작해요. 기억 메모는 그대로예요."
         elif cmd == "/pause": STATE["paused"] = True; out = "쉬고 있을게요. /resume 으로 깨워 주세요."
         elif cmd == "/resume": STATE["paused"] = False; out = "다시 왔어요!"
         elif cmd == "/status": out = f"방구석 절친 v{VERSION()}\n캐릭터: {', '.join(characters()[k]['name'] for k in BOTS)}\n모델: {opt('llm', 'model', '') or '서버의 첫 모델'}\n나에 대한 기억 {len(mem)}개 · {'쉬는 중' if STATE['paused'] else '대화 중'}"
@@ -257,7 +271,7 @@ def speak(cid, chat, r, uid):
     text = clean(llm(build(cid, chars, r, uid)), [c["name"] for c in chars.values()])
     if not text: log(f"{chars[cid]['name']}: 빈 답이라 안 보냄 (max_tokens 를 늘려 보세요)"); return False
     bot.say(chat, text)
-    with LOCK: r["log"].append({"who": cid, "name": chars[cid]["name"], "text": text}); r["log"] = r["log"][-200:]
+    with LOCK: r["log"].append({"who": cid, "name": chars[cid]["name"], "text": text}); drop_photos(r["log"][:-200]); r["log"] = r["log"][-200:]
     save_state(); return True
 
 def web_log(cid):
@@ -269,9 +283,7 @@ def web_talk(cid, text, pic=b""):
     """설정 화면의 대화창. 텔레그램 없이도 되고, 기억은 '나'의 것을 같이 씀. 실패하면 방금 한 말은 기록에서 뺌."""
     with TURN:
         uid = owner(); chars = characters(); said = {"who": "user", "uid": uid, "name": name_of(uid), "text": text}
-        if pic:
-            said["photo"] = f"{random.SystemRandom().getrandbits(64):016x}.jpg"; os.makedirs(path("photos"), exist_ok=True)
-            with open(os.open(path("photos", said["photo"]), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600), "wb") as f: f.write(pic)
+        if pic: said["photo"] = save_photo(pic)
         with LOCK: r = room(f"web:{cid}", False); r["log"].append(said)
         try:
             out = clean(llm(build(cid, chars, r, uid)), [c["name"] for c in chars.values()])
@@ -293,7 +305,7 @@ def others_here(bot, chat, r):
     except (RuntimeError, TypeError): return True
 
 def handle(bot, m):
-    chat, u = m["chat"], m.get("from") or {}; cid = chat["id"]; group = chat["type"] in ("group", "supergroup"); text = (m.get("text") or "").strip()
+    chat, u = m["chat"], m.get("from") or {}; cid = chat["id"]; group = chat["type"] in ("group", "supergroup"); text = (m.get("text") or m.get("caption") or "").strip(); sizes = m.get("photo") or []
     if u.get("is_bot") or (not group and chat["type"] != "private"): return
     if u.get("id") not in opt("user", "allowed_ids", []):
         if not group and text.startswith("/start"):
@@ -307,24 +319,36 @@ def handle(bot, m):
         r = room(key, group)
         if group and bot.cid not in r["members"]: r["members"].append(bot.cid)
         if group:
-            sig = (cid, u["id"], m.get("date"), text)
+            sig = (cid, u["id"], m.get("date"), text, sizes[-1].get("file_unique_id") if sizes else "")
             if sig in SEEN: return
             SEEN[sig] = time.time()
             for k in [k for k, t in SEEN.items() if time.time() - t > 600]: del SEEN[k]
     uid = u["id"]
     if tg_name(u): STATE["people"][str(uid)] = tg_name(u)
-    if not text or STATE["paused"] and not text.startswith("/"): return
+    if sizes and m.get("media_group_id"):      # 여러 장을 한꺼번에 보내면 첫 장에만 답함
+        if bot.album == m["media_group_id"]: return
+        bot.album = m["media_group_id"]
+    if not (text or sizes) or STATE["paused"] and not text.startswith("/"): return
     if group: time.sleep(1.2); r["shared"] = others_here(bot, cid, r)   # 다른 봇도 이 방에 있다는 걸 알 시간
-    if text.startswith("/"): return command(bot, cid, text, r, uid)
+    if text.startswith("/") and not sizes: return command(bot, cid, text, r, uid)
+    pic = b""
+    if sizes:
+        try: pic = bot.picture(sizes)
+        except RuntimeError as e: log(f"[{bot.cid}] {e}"); return bot.say(cid, "⚠️ 사진을 받지 못했어요. 다시 보내 주세요.")
     with TURN:
         with LOCK:
-            r["log"].append({"who": "user", "uid": uid, "name": name_of(uid), "text": text}); r["since"][str(uid)] = r["since"].get(str(uid), 0) + 1; chars = characters()
+            r["log"].append({"who": "user", "uid": uid, "name": name_of(uid), "text": text, **({"photo": save_photo(pic)} if pic else {})}); r["since"][str(uid)] = r["since"].get(str(uid), 0) + 1; chars = characters()
         save_state(); ok = 0
         for k in speakers(bot, text, r, chars):
             try: ok += bool(speak(k, cid, r, uid))
             except Exception as e:
                 log(f"답장 실패: {type(e).__name__}: {e}")
-                if not ok: bot.say(cid, "⚠️ " + (str(e) if isinstance(e, AIError) or isinstance(e, RuntimeError) and "끊겼" in str(e) else "AI 모델에 연결하지 못했어요. 모델 서버가 켜져 있는지 확인해 주세요."))
+                seen = [x for x in r["log"][-10:] if x.get("photo")]
+                blind = seen and (isinstance(e, urllib.error.HTTPError) and e.code < 500 or pic and "찾지 못했어요" in str(e))
+                if blind:      # 사진을 빼 둬야 다음 말부터 다시 대화가 됨
+                    with LOCK: drop_photos(seen); [x.pop("photo") for x in seen]
+                    save_state()
+                if not ok: bot.say(cid, "⚠️ " + (BLIND if blind else str(e) if isinstance(e, AIError) or isinstance(e, RuntimeError) and "끊겼" in str(e) else "AI 모델에 연결하지 못했어요. 모델 서버가 켜져 있는지 확인해 주세요."))
                 break
         if ok and opt("chat", "remember", True) and r["since"].get(str(uid), 0) >= int(opt("chat", "remember_every", 10)): r["since"][str(uid)] = 0; take_notes(r, uid)
 

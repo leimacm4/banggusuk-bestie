@@ -142,7 +142,7 @@ def api_talk(d):
         if not pic.startswith(b"\xff\xd8\xff"): raise Bad("사진을 읽지 못했어요. 다른 사진으로 해 보세요.")
     if not said and not pic: raise Bad("할 말을 적거나 사진을 골라 주세요.")
     if B.STATE["paused"]: raise Bad("쉬는 중이에요. 위의 '다시 시작'을 눌러 주세요.")
-    blind = "지금 고른 AI 모델은 사진을 못 보는 것 같아요. 사진을 볼 수 있는 모델로 바꾸거나 '새로 시작'을 눌러 주세요."
+    blind = B.BLIND + " 아니면 '새로 시작'을 눌러 주세요."
     try: B.web_talk(cid, said, pic)
     except RuntimeError as e: raise Bad(blind if pic and "찾지 못했어요" in str(e) else str(e)) from None
     except urllib.error.HTTPError as e: B.log(f"화면 대화 실패: 오류 {e.code}"); raise Bad(blind if any(m["photo"] for m in B.web_log(cid)[-10:]) or pic else f"AI 서버가 거절했어요 (오류 {e.code}).") from None

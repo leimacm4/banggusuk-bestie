@@ -1,12 +1,16 @@
 """가짜 텔레그램·가짜 AI 서버로 처음부터 끝까지 시험 (인터넷·토큰 필요 없음). TEST_LLM=주소 를 주면 그 AI 로 시험."""
 import base64, http.server, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); ME = 777
-JW, HJ, MN = ("1234567:" + "x" * 30 + t for t in ("jw", "hj", "mn")); box = {"jw": [], "hj": [], "mn": []}; box |= {JW: 1, HJ: 1, MN: 1}; sent = []; prompts = []; down = [False]; cut = [False]; blind = [False]; strict = [0]; keys = []; uid = [100]; count = [3]
+JW, HJ, MN = ("1234567:" + "x" * 30 + t for t in ("jw", "hj", "mn")); box = {"jw": [], "hj": [], "mn": []}; box |= {JW: 1, HJ: 1, MN: 1}; sent = []; prompts = []; down = [False]; cut = [False]; blind = [False]; lost = [False]; asked = []; strict = [0]; keys = []; uid = [100]; count = [3]
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def out(self, d, code=200):
         b = json.dumps(d).encode(); self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
-    def do_GET(self): self.out({"data": [{"id": "fake-model"}]})
+    def do_GET(self):
+        if "/file/bot" in self.path:
+            if lost[0]: return self.out({}, 404)
+            b = b"\xff\xd8\xff" + b"1" * 5000; self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); return self.wfile.write(b)
+        self.out({"data": [{"id": "fake-model"}]})
     def do_POST(self):
         b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if "chat/completions" in self.path:
@@ -28,12 +32,13 @@ class H(http.server.BaseHTTPRequestHandler):
             q = [u for u in box[tok] if u["update_id"] >= b["offset"]]
             if not q: time.sleep(.1)
             return self.out({"ok": True, "result": q})
+        if meth == "getFile": asked.append(b["file_id"]); return self.out({"ok": True, "result": {"file_path": "photos/1.jpg"}})
         if meth == "getChatMemberCount": return self.out({"ok": True, "result": count[0]})
         if meth == "sendMessage": sent.append((tok, b["chat_id"], b["text"]))
         self.out({"ok": True, "result": True})
-def push(text, who=("jw",), chat=None, user=ME, age=0):
+def push(text, who=("jw",), chat=None, user=ME, age=0, **extra):
     for t in who:
-        uid[0] += 1; box[t].append({"update_id": uid[0], "message": {"message_id": uid[0], "date": int(time.time()) - age, "text": text, "from": {"id": user, "first_name": f"사람{user}"}, "chat": chat or {"id": user, "type": "private"}}})
+        uid[0] += 1; box[t].append({"update_id": uid[0], "message": {"message_id": uid[0], "date": int(time.time()) - age, "text": text, "from": {"id": user, "first_name": f"사람{user}"}, "chat": chat or {"id": user, "type": "private"}, **extra}})
 def wait(n, sec=8):
     end = time.time() + sec
     while len(sent) < n and time.time() < end: time.sleep(.05)
@@ -113,6 +118,15 @@ try:
         check("사진이 아닌 파일은 거절", api("talk", {"id": "dodam", "photo": base64.b64encode(b"<html>").decode()})[0] == 400 and api("talk", {"id": "dodam", "photo": "!!"})[0] == 400)
         blind[0] = True; c, r = api("talk", {"id": "dodam", "say": "봐봐", "photo": P}); blind[0] = False; check("사진을 못 보는 모델이면 안내하고 사진을 안 남김", c == 400 and "사진을 못 보는" in r["error"] and len(files()) == 2, (c, r))
         api("talk_reset", {"id": "dodam"}); check("새로 시작하면 사진 파일도 지워짐", files() == [])
+        # --- 텔레그램 사진 ---
+        PH = lambda i: [{"file_id": f"s{i}", "file_unique_id": f"u{i}", "width": 90, "height": 60}, {"file_id": f"m{i}", "file_unique_id": f"v{i}", "width": 1280, "height": 853}, {"file_id": f"l{i}", "file_unique_id": f"w{i}", "width": 2560, "height": 1706}]
+        prompts.clear(); push(None, photo=PH(1), caption="이거 봐"); r = wait(1); check("텔레그램 사진을 보고 답함 (알맞은 크기로)", len(r) == 1 and "⚠️" not in r[0][2] and imgs(prompts[0]) == 1 and "이거 봐" in json.dumps(prompts[0], ensure_ascii=False) and asked == ["m1"] and len(files()) == 1, (r, asked, files()))
+        push(None, photo=PH(2), media_group_id="a"); push(None, photo=PH(3), media_group_id="a"); check("한꺼번에 여러 장이면 한 번만 답함", len(wait(2, 4)) == 1)
+        asked.clear(); push(None, photo=PH(4), user=1); check("허락 안 한 사람의 사진은 받지도 않음", wait(1, 2) == [] and asked == [])
+        lost[0] = True; push(None, photo=PH(5)); r = wait(1); lost[0] = False; check("사진을 못 받으면 안내", r and "받지 못했어요" in r[0][2], r)
+        blind[0] = True; push(None, photo=PH(6)); r = wait(1); push("그냥 얘기하자"); r2 = wait(1); blind[0] = False; check("사진 못 보는 모델이면 안내하고 다음 말은 정상", "사진을 못 보는" in r[0][2] and "⚠️" not in r2[0][2], (r, r2))
+        prompts.clear(); push(None, ("jw", "hj"), G, photo=PH(7), caption="나래야 봐"); r = wait(2, 4); check("단톡방 사진도 한 번만 답함", len(r) == 1 and "⚠️" not in r[0][2] and imgs(prompts[0]) == 1, r)
+        push("/reset", chat=G); push("/reset"); wait(2); check("/reset 하면 사진 파일도 지워짐", files() == [], files())
         # --- 여럿이 쓸 때 ---
         def sys_of(q): return [b["messages"][0]["content"] for b in prompts if "캐릭터다" in b["messages"][0]["content"]][-1] if q else ""
         def say(*a, n=1, **k): prompts.clear(); push(*a, **k); r = wait(n, 10); return r, sys_of(prompts)
