@@ -67,7 +67,9 @@ def api_user(d):
     put_config({("user", "name"): text(d.get("name"), 20, "이름") or "친구", ("user", "about"): text(d.get("about"), 500, "내 소개")})
 def api_allow(d):
     i = int(num(d.get("id"), 1, 10**15, "텔레그램 번호")); ids = [x for x in B.opt("user", "allowed_ids", []) if x != i]
+    first = not B.owner() and d.get("on", True)
     put_config({("user", "owner_id"): B.owner() or i, ("user", "allowed_ids"): ids + ([i] if d.get("on", True) else [])})
+    if first: B.adopt(i)
     with B.LOCK:
         p = B.PENDING.pop(i, None)
         if p and d.get("on", True): B.STATE["people"][str(i)] = p["name"]
@@ -129,6 +131,17 @@ def api_try(d):
     except RuntimeError as e: raise Bad(str(e)) from None
     except Exception: raise Bad("AI 모델이 답하지 않았어요. 'AI 모델' 칸에서 연결을 확인해 주세요.") from None
     return {"reply": out or "(빈 답이 왔어요. 다시 눌러 보세요)"}
+def api_talk_log(d): return {"log": B.web_log(char_id(d.get("id")))}
+def api_talk_reset(d): B.web_reset(char_id(d.get("id")))
+def api_talk(d):
+    """화면 대화창에서 한 말에 답함."""
+    cid = char_id(d.get("id")); said = text(d.get("say"), 2000)
+    if not said: raise Bad("할 말을 적어 주세요.")
+    if B.STATE["paused"]: raise Bad("쉬는 중이에요. 위의 '다시 시작'을 눌러 주세요.")
+    try: B.web_talk(cid, said)
+    except RuntimeError as e: raise Bad(str(e)) from None
+    except Exception as e: B.log(f"화면 대화 실패: {type(e).__name__}"); raise Bad("AI 모델이 답하지 않았어요. 'AI 모델 연결'에서 연결을 확인해 주세요.") from None
+    return api_talk_log(d)
 def api_forget(d):
     with B.LOCK:
         mem = B.STATE["notes"].get(str(d.get("id")), [])

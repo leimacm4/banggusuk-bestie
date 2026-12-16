@@ -99,6 +99,12 @@ try:
         api("llm", {**L, "base_url": U.replace("127.0.0.1", "localhost") + "/v1"}); push("안녕"); wait(1); check("서버를 바꾸면 예전 키는 안 보냄", keys[-1] is None and not api("state")[1]["has_key"], keys[-1]); api("llm", L)
         api("llm", {**L, "key": "sk-test"}); before = api("state")[1]; c1 = api("llm", {**L, "base_url": "http://127.0.0.1:9/v1", "key": "키 한글"})[0]; c2 = api("llm", {**L, "base_url": "http://127.0.0.1:9/v1", "max_tokens": 5})[0]; after = api("state")[1]
         check("잘못된 입력이면 설정·키를 하나도 안 바꿈", c1 == c2 == 400 and after["llm"] == before["llm"] and after["has_key"] == before["has_key"] == True, (c1, c2, before["llm"], after["llm"]))
+        # --- 화면 대화창 ---
+        n = len(sent); c, r = api("talk", {"id": "dodam", "say": "화면에서 안녕"}); check("화면에서 바로 대화됨 (텔레그램으로는 안 나감)", c == 200 and [m["me"] for m in r["log"]] == [True, False] and r["log"][1]["text"] == "반가워요." and len(sent) == n, (c, r))
+        prompts.clear(); api("talk", {"id": "dodam", "say": "이어서"}); check("화면 대화가 이어짐", any("화면에서 안녕" in json.dumps(b, ensure_ascii=False) for b in prompts)); time.sleep(.5)
+        down[0] = True; c, r = api("talk", {"id": "dodam", "say": "실패할 말"}); down[0] = False; check("화면 대화 실패하면 안내하고 기록에 안 남김", c == 400 and "실패할 말" not in json.dumps(api("talk_log", {"id": "dodam"})[1], ensure_ascii=False), (c, r))
+        check("화면 대화: 빈 말·없는 캐릭터·열쇠 없음은 거절", api("talk", {"id": "dodam", "say": " "})[0] == api("talk", {"id": "../x", "say": "a"})[0] == 400 and api("talk", {"id": "dodam", "say": "a"}, k="x")[0] == 403)
+        check("캐릭터마다 화면 대화가 따로", api("talk_log", {"id": "narae"})[1]["log"] == []); api("talk_reset", {"id": "dodam"}); check("새로 시작하면 화면 대화가 비워짐", api("talk_log", {"id": "dodam"})[1]["log"] == [])
         # --- 여럿이 쓸 때 ---
         def sys_of(q): return [b["messages"][0]["content"] for b in prompts if "캐릭터다" in b["messages"][0]["content"]][-1] if q else ""
         def say(*a, n=1, **k): prompts.clear(); push(*a, **k); r = wait(n, 10); return r, sys_of(prompts)

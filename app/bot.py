@@ -78,6 +78,15 @@ def load_state():
         except ValueError:
             os.replace(p, p + ".broken"); log("⚠️ 대화 기억 파일이 깨져서 state.json.broken 으로 옮기고 새로 시작해요.")
     upgrade()
+def adopt(uid):
+    """텔레그램 연결 전에 화면에서 나눈 대화와 기억(번호 0)을 '나'로 정해진 번호로 옮김."""
+    with LOCK:
+        old = STATE["notes"].pop("0", []); mem = notes_of(uid); mem += [n for n in old if n not in mem]
+        for k, r in STATE["rooms"].items():
+            if not k.startswith("web:"): continue
+            if "0" in r["since"]: r["since"][str(uid)] = r["since"].pop("0")
+            for m in r["log"]:
+                if m["who"] == "user" and not m.get("uid"): m["uid"] = uid
 def save_state():
     with LOCK:
         p = path("state.json")
@@ -132,7 +141,7 @@ def prompt(cid, chars, group, uid=None, shared=False):
     """uid: 지금 말한 사람 (없으면 주인). shared: 다른 사람도 보는 방 → 개인 기억과 소개를 넣지 않음."""
     c = chars[cid]; uid = owner() if uid is None else uid; mine = uid == owner(); me = name_of(uid); now = datetime.datetime.now()
     others = [o["name"] for k, o in chars.items() if k != cid]
-    s = [f"너는 '{c['name']}'라는 AI 캐릭터다. {"텔레그램 단톡방에서 여러 사람과 대화한다. 지금 말한 사람은 " + me + "." if shared else "텔레그램에서 " + me + "와 대화한다."}",
+    s = [f"너는 '{c['name']}'라는 AI 캐릭터다. {"텔레그램 단톡방에서 여러 사람과 대화한다. 지금 말한 사람은 " + me + "." if shared else "메신저에서 " + me + "와 대화한다."}",
          f"나이 {c.get('age', '비공개')} · 하는 일: {c.get('job', '')} · 좋아하는 것: {c.get('likes', '')}",
          f"성격: {c.get('personality', '')}", f"말투: {c.get('speech', '')}", f"{me}를 부르는 말: {mine and c.get('calls_user') or me}"]
     ex = [f"상대: {e.get('user', '')}\n{c['name']}: {e.get('reply', '')}" for e in c.get("examples", [])]
@@ -235,6 +244,30 @@ def speak(cid, chat, r, uid):
     bot.say(chat, text)
     with LOCK: r["log"].append({"who": cid, "name": chars[cid]["name"], "text": text}); r["log"] = r["log"][-200:]
     save_state(); return True
+
+def web_log(cid):
+    with LOCK: return [{"me": m["who"] == "user", "text": m["text"]} for m in STATE["rooms"].get(f"web:{cid}", {}).get("log", [])]
+def web_reset(cid):
+    with TURN, LOCK: STATE["rooms"].pop(f"web:{cid}", None)
+    save_state()
+def web_talk(cid, text):
+    """설정 화면의 대화창. 텔레그램 없이도 되고, 기억은 '나'의 것을 같이 씀. 실패하면 방금 한 말은 기록에서 뺌."""
+    with TURN:
+        uid = owner(); chars = characters(); said = {"who": "user", "uid": uid, "name": name_of(uid), "text": text}
+        with LOCK: r = room(f"web:{cid}", False); r["log"].append(said)
+        try:
+            out = clean(llm(build(cid, chars, r, uid)), [c["name"] for c in chars.values()])
+            if not out: raise AIError("빈 답이 왔어요. 다시 보내 주세요.")
+        except BaseException:
+            with LOCK: r["log"].remove(said)
+            raise
+        with LOCK:
+            r["log"].append({"who": cid, "name": chars[cid]["name"], "text": out}); r["log"] = r["log"][-200:]
+            n = r["since"][str(uid)] = r["since"].get(str(uid), 0) + 1
+            note = opt("chat", "remember", True) and n >= int(opt("chat", "remember_every", 10))
+            if note: r["since"][str(uid)] = 0
+        save_state()
+    if note: threading.Thread(target=take_notes, args=(r, uid), daemon=True).start()      # 답을 먼저 보여 주고 뒤에서 정리
 
 def others_here(bot, chat, r):
     """단톡방에 주고받는 사람이 둘 이상인지. 모르면 안전하게 '있다'로 봄."""
